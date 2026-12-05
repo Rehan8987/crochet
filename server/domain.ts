@@ -429,3 +429,58 @@ export function verifyUploadMagicBytes(buffer: Buffer, originalName: string): {
 export function formatMoney(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
+
+export function computeAdminEnvDigest(envPassword: string): string {
+  const trimmed = envPassword.trim();
+  if (!trimmed) return '';
+  return crypto.createHmac('sha256', 'maison-apex-env-provision').update(trimmed).digest('hex');
+}
+
+export function shouldProvisionAdminFromEnv(params: {
+  passwordSource: string;
+  envInitial: string;
+  envDigest: string;
+  storedDigest: string;
+}): boolean {
+  const trimmed = params.envInitial.trim();
+  if (!trimmed) return false;
+  const envChangedOrNew = Boolean(params.envDigest && params.envDigest !== params.storedDigest);
+  return (
+    params.passwordSource === 'unset' ||
+    params.passwordSource !== 'custom_changed' ||
+    envChangedOrNew
+  );
+}
+
+function normalizeHostEntry(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed.startsWith('http://') || trimmed.startsWith('https://') ? trimmed : `https://${trimmed}`).host;
+  } catch {
+    return '';
+  }
+}
+
+export function isAllowedOriginHost(params: {
+  origin: string;
+  hostHeader?: string;
+  appUrl?: string;
+  vercelUrl?: string;
+  vercelProdUrl?: string;
+}): boolean {
+  try {
+    const parsedOrigin = new URL(params.origin);
+    const hostHeader = String(params.hostHeader ?? '').split(',')[0].trim();
+    if (hostHeader && parsedOrigin.host === hostHeader) {
+      return true;
+    }
+    const candidates = [params.appUrl ?? '', params.vercelUrl ?? '', params.vercelProdUrl ?? '']
+      .map(normalizeHostEntry)
+      .filter(Boolean);
+    return candidates.includes(parsedOrigin.host);
+  } catch {
+    return false;
+  }
+}
+

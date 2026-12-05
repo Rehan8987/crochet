@@ -69,7 +69,11 @@ export const AdminDashboard: React.FC<Props> = ({ adminUser, onAdminAuth, onExit
     initialized: boolean;
     envConfigured: boolean;
     mustChangePassword: boolean;
+    sessionSecretConfigured?: boolean;
+    vercelRuntime?: boolean;
+    ephemeralStorageWarning?: boolean;
   } | null>(null);
+  const [authStatusError, setAuthStatusError] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [forceNewPassword, setForceNewPassword] = useState('');
@@ -128,6 +132,9 @@ export const AdminDashboard: React.FC<Props> = ({ adminUser, onAdminAuth, onExit
     adminIdentity: string;
     mfaEnabled?: boolean;
     idleTimeoutMinutes?: number;
+    sessionSecretConfigured?: boolean;
+    vercelRuntime?: boolean;
+    dbPathMode?: string;
     storagePathReady: boolean;
   } | null>(null);
   const [config, setConfig] = useState<Record<string, string>>({});
@@ -174,12 +181,22 @@ export const AdminDashboard: React.FC<Props> = ({ adminUser, onAdminAuth, onExit
 
   const loadAuthStatus = useCallback(async () => {
     try {
-      const s = await apiRequest<{ initialized: boolean; envConfigured: boolean; mustChangePassword: boolean }>(
-        '/api/auth/admin/status'
-      );
+      setAuthStatusError('');
+      const s = await apiRequest<{
+        initialized: boolean;
+        envConfigured: boolean;
+        mustChangePassword: boolean;
+        sessionSecretConfigured?: boolean;
+        vercelRuntime?: boolean;
+        ephemeralStorageWarning?: boolean;
+      }>('/api/auth/admin/status');
       setAuthStatus(s);
-    } catch {
-      // ignore
+    } catch (err) {
+      setAuthStatusError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the backend authentication service.'
+      );
     }
   }, []);
 
@@ -490,6 +507,19 @@ export const AdminDashboard: React.FC<Props> = ({ adminUser, onAdminAuth, onExit
             <Lock className="h-5 w-5 text-zinc-700" />
           </div>
 
+          {authStatusError && (
+            <div className="mb-4 border border-red-200 bg-red-50 p-3 text-xs text-red-800" role="alert">
+              <strong>Backend Authentication Unavailable:</strong> {authStatusError}
+            </div>
+          )}
+
+          {authStatus?.vercelRuntime && !authStatus.sessionSecretConfigured && (
+            <div className="mb-4 border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <strong>Deployment Configuration Notice:</strong> Set <code>SESSION_SECRET</code> and{' '}
+              <code>ADMIN_INITIAL_PASSWORD</code> in Vercel Production Environment Variables so admin sessions persist across serverless instances.
+            </div>
+          )}
+
           {authStatus && !authStatus.initialized && !authStatus.envConfigured ? (
             <form onSubmit={handleFirstRunClaim} className="space-y-4">
               <div className="border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-700">
@@ -618,26 +648,55 @@ export const AdminDashboard: React.FC<Props> = ({ adminUser, onAdminAuth, onExit
           <p className="text-xs text-zinc-600">
             AMINA MALIK must replace the initial provisioned password before accessing the administration console.
           </p>
-          <input
-            type="password"
-            required
-            value={loginPassword}
-            onChange={(e) => setLoginPassword(e.target.value)}
-            placeholder="Current Initial Password"
-            className="w-full border border-zinc-300 px-3 py-2.5 text-sm"
-          />
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={forceNewPassword}
-            onChange={(e) => setForceNewPassword(e.target.value)}
-            placeholder="New Strong Password (min 8 characters)"
-            className="w-full border border-zinc-300 px-3 py-2.5 text-sm"
-          />
-          {authError && <p className="text-xs text-red-700">{authError}</p>}
-          <button type="submit" className="w-full bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white">
+          <div>
+            <label htmlFor="admin-cur-initial-pw" className="mb-1 block text-xs font-medium text-zinc-700">
+              Current Initial Password
+            </label>
+            <input
+              id="admin-cur-initial-pw"
+              type="password"
+              required
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="Re-enter initial password"
+              className="w-full border border-zinc-300 px-3 py-2.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="admin-new-strong-pw" className="mb-1 block text-xs font-medium text-zinc-700">
+              New Strong Password (min 8 characters)
+            </label>
+            <input
+              id="admin-new-strong-pw"
+              type="password"
+              required
+              minLength={8}
+              value={forceNewPassword}
+              onChange={(e) => setForceNewPassword(e.target.value)}
+              placeholder="Choose a new password"
+              className="w-full border border-zinc-300 px-3 py-2.5 text-sm"
+            />
+          </div>
+          {authError && (
+            <p className="border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700" role="alert">
+              {authError}
+            </p>
+          )}
+          <button type="submit" className="w-full bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800">
             Update Password &amp; Enter Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              await apiRequest('/api/auth/admin/logout', { method: 'POST', auth: 'admin' }).catch(() => undefined);
+              setAdminToken(null);
+              onAdminAuth(null);
+              setLoginPassword('');
+              setForceNewPassword('');
+            }}
+            className="w-full border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50"
+          >
+            Sign Out
           </button>
         </form>
       </div>

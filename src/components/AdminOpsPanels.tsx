@@ -74,6 +74,9 @@ interface OpsProps {
     adminIdentity: string;
     mfaEnabled?: boolean;
     idleTimeoutMinutes?: number;
+    sessionSecretConfigured?: boolean;
+    vercelRuntime?: boolean;
+    dbPathMode?: string;
     storagePathReady: boolean;
   } | null;
   config: Record<string, string>;
@@ -1095,6 +1098,18 @@ export const AdminOpsPanels: React.FC<OpsProps> = ({
               <div className="flex justify-between"><span>Database Engine</span><span className="font-mono">{health.database.engine}</span></div>
               <div className="flex justify-between"><span>SQLite Integrity Check</span><span className="font-mono text-emerald-700">{health.database.integrity}</span></div>
               <div className="flex justify-between"><span>Database Size</span><span className="font-mono">{Math.round(health.database.sizeBytes / 1024)} KB</span></div>
+              <div className="flex justify-between">
+                <span>Session Signing Secret</span>
+                <span className={health.sessionSecretConfigured ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>
+                  {health.sessionSecretConfigured ? 'CONFIGURED' : 'EPHEMERAL (Set SESSION_SECRET)'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Runtime &amp; Storage</span>
+                <span className="font-mono">
+                  {health.vercelRuntime ? 'Vercel' : 'Node'} · {health.dbPathMode ?? 'local_disk'}
+                </span>
+              </div>
               <div className="flex justify-between"><span>Upload Directory</span><span>{health.storagePathReady ? 'Ready' : 'Missing'}</span></div>
               <div className="flex justify-between"><span>Server Uptime</span><span className="font-mono">{health.uptimeSeconds}s</span></div>
               <div className="pt-2 border-t border-zinc-100">

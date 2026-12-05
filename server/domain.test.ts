@@ -4,14 +4,17 @@ import {
   buildCsv,
   buildOtpAuthUri,
   calculateOrderTotals,
+  computeAdminEnvDigest,
   computeAlertLevel,
   escapeCsvCell,
   generateRecoveryCodes,
   generateTotpCode,
   generateTotpSecret,
   hasUnsafeObjectKeys,
+  isAllowedOriginHost,
   scryptHashPassword,
   shouldEmitInventoryAlert,
+  shouldProvisionAdminFromEnv,
   signSessionToken,
   validateCheckoutPayload,
   validateUploadFile,
@@ -190,3 +193,82 @@ test('computeAlertLevel distinguishes ready_made out_of_stock from made_to_order
   assert.equal(computeAlertLevel(0, 5, 'ready_made'), 'out_of_stock');
   assert.equal(computeAlertLevel(0, 5, 'made_to_order'), 'low_stock');
 });
+
+test('shouldProvisionAdminFromEnv respects custom password across cold starts while honoring env rotation', () => {
+  const initialDigest = computeAdminEnvDigest('InitialOwnerPass#1');
+  const rotatedDigest = computeAdminEnvDigest('RotatedOwnerPass#2');
+  assert.notEqual(initialDigest, rotatedDigest);
+  assert.equal(computeAdminEnvDigest('   '), '');
+
+  // Unset password + env present -> must provision
+  assert.equal(
+    shouldProvisionAdminFromEnv({
+      passwordSource: 'unset',
+      envInitial: 'InitialOwnerPass#1',
+      envDigest: initialDigest,
+      storedDigest: '',
+    }),
+    true
+  );
+
+  // Custom password already set & env matches previously provisioned digest -> preserve custom password
+  assert.equal(
+    shouldProvisionAdminFromEnv({
+      passwordSource: 'custom_changed',
+      envInitial: 'InitialOwnerPass#1',
+      envDigest: initialDigest,
+      storedDigest: initialDigest,
+    }),
+    false
+  );
+
+  // Admin changed/set new env credential after an earlier custom_changed state -> re-provision from env
+  assert.equal(
+    shouldProvisionAdminFromEnv({
+      passwordSource: 'custom_changed',
+      envInitial: 'RotatedOwnerPass#2',
+      envDigest: rotatedDigest,
+      storedDigest: initialDigest,
+    }),
+    true
+  );
+
+  // Missing env -> never provision
+  assert.equal(
+    shouldProvisionAdminFromEnv({
+      passwordSource: 'unset',
+      envInitial: '',
+      envDigest: '',
+      storedDigest: '',
+    }),
+    false
+  );
+});
+
+test('isAllowedOriginHost matches hostHeader, Vercel preview/prod domains, and rejects foreign origins', () => {
+  assert.equal(
+    isAllowedOriginHost({
+      origin: 'https://maison-apex.vercel.app',
+      hostHeader: 'maison-apex.vercel.app',
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedOriginHost({
+      origin: 'https://maison-apex-git-main.vercel.app',
+      hostHeader: 'localhost:3000',
+      vercelUrl: 'maison-apex-git-main.vercel.app',
+      vercelProdUrl: 'https://maison-apex.vercel.app',
+    }),
+    true
+  );
+  assert.equal(
+    isAllowedOriginHost({
+      origin: 'https://evil-attacker.example',
+      hostHeader: 'maison-apex.vercel.app',
+      vercelUrl: 'maison-apex.vercel.app',
+    }),
+    false
+  );
+});
+

@@ -1653,6 +1653,13 @@ export function createAdminRouter(
       adminIdentity: 'AMINA MALIK (Single Administrator Lock Active)',
       mfaEnabled: admin?.mfa_enabled === 1,
       idleTimeoutMinutes: 30,
+      sessionSecretConfigured: Boolean((process.env.SESSION_SECRET ?? '').trim()),
+      vercelRuntime: Boolean(process.env.VERCEL),
+      dbPathMode: process.env.SQLITE_DB_PATH
+        ? 'custom_path'
+        : process.env.VERCEL
+          ? 'vercel_tmp_ephemeral'
+          : 'local_disk',
       storagePathReady: fs.existsSync(uploadDir),
     });
   });

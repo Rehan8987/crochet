@@ -88,6 +88,12 @@ export async function apiRequest<T = unknown>(
     return (await res.blob()) as unknown as T;
   }
 
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      `API endpoint returned non-JSON response (HTTP ${res.status}). Ensure backend API routes are deployed and reachable.`
+    );
+  }
+
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const err = new Error(String(data.error || `Request failed with status ${res.status}`));

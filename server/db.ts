@@ -6,18 +6,42 @@ import {
   AvailabilityType,
   calculateOrderTotals,
   CheckoutInput,
+  computeAdminEnvDigest,
   computeAlertLevel,
   generateReference,
   scryptHashPassword,
   shouldEmitInventoryAlert,
+  shouldProvisionAdminFromEnv,
 } from './domain.js';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+function resolveDatabasePath(): string {
+  const explicit = (process.env.SQLITE_DB_PATH ?? '').trim();
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    return resolved;
+  }
+
+  const localDataDir = path.resolve(process.cwd(), 'data');
+  const localDbPath = path.join(localDataDir, 'apex_commerce.db');
+
+  if (process.env.VERCEL) {
+    const tmpDir = '/tmp/maison-apex-data';
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpDbPath = path.join(tmpDir, 'apex_commerce.db');
+    if (!fs.existsSync(tmpDbPath) && fs.existsSync(localDbPath)) {
+      fs.copyFileSync(localDbPath, tmpDbPath);
+    }
+    return tmpDbPath;
+  }
+
+  if (!fs.existsSync(localDataDir)) {
+    fs.mkdirSync(localDataDir, { recursive: true });
+  }
+  return localDbPath;
 }
 
-export const DB_PATH = path.join(DATA_DIR, 'apex_commerce.db');
+export const DB_PATH = resolveDatabasePath();
 export const db = new DatabaseSync(DB_PATH);
 
 db.exec(`
@@ -433,6 +457,11 @@ export function ensureAdminAndConfig(): void {
     | undefined;
 
   const envInitial = (process.env.ADMIN_INITIAL_PASSWORD ?? '').trim();
+  const envDigest = computeAdminEnvDigest(envInitial);
+  const storedDigestRow = db
+    .prepare(`SELECT config_value FROM store_config WHERE config_key = 'admin_env_provision_digest'`)
+    .get() as { config_value: string } | undefined;
+  const storedDigest = storedDigestRow?.config_value ?? '';
 
   if (!existingAdmin) {
     if (envInitial) {
@@ -444,19 +473,33 @@ export function ensureAdminAndConfig(): void {
     } else {
       db.prepare(
         `INSERT INTO admins (id, name, email, password_salt, password_hash, must_change_password, password_source, mfa_enabled, mfa_secret, mfa_backup_hashes_json, updated_at)
-         VALUES (1, 'AMINA MALIK', 'amina.malik@maisonapex.com', NULL, NULL, 0, 'unset', 0, '', '[]', ?)`
+         VALUES (1, 'AMINA MALIK', 'amina.malik@maisonapex.com', NULL, NULL, 1, 'unset', 0, '', '[]', ?)`
       ).run(now);
     }
   } else {
     if (existingAdmin.name !== 'AMINA MALIK') {
       db.prepare(`UPDATE admins SET name = 'AMINA MALIK', updated_at = ? WHERE id = 1`).run(now);
     }
-    if (envInitial && existingAdmin.password_source !== 'custom_changed') {
+    const provisionFromEnv = shouldProvisionAdminFromEnv({
+      passwordSource: existingAdmin.password_source,
+      envInitial,
+      envDigest,
+      storedDigest,
+    });
+    if (provisionFromEnv) {
       const { salt, hash } = scryptHashPassword(envInitial);
       db.prepare(
         `UPDATE admins SET password_salt = ?, password_hash = ?, must_change_password = 1, password_source = 'env', updated_at = ? WHERE id = 1`
       ).run(salt, hash, now);
     }
+  }
+
+  if (envDigest && envDigest !== storedDigest) {
+    db.prepare(
+      `INSERT INTO store_config (config_key, config_value, updated_at)
+       VALUES ('admin_env_provision_digest', ?, ?)
+       ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value, updated_at = excluded.updated_at`
+    ).run(envDigest, now);
   }
 
   const defaultConfig: Record<string, string> = {

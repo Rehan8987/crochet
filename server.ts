@@ -4,7 +4,6 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { AuthenticatedAdminRequest, createAdminRouter } from './server/adminRoutes.js';
 import {
   db,
@@ -20,6 +19,7 @@ import {
   generateReference,
   hashToken,
   hasUnsafeObjectKeys,
+  isAllowedOriginHost,
   scryptHashPassword,
   signSessionToken,
   validateCheckoutPayload,
@@ -42,7 +42,9 @@ ensureAdminAndConfig();
 
 const PORT = Number(process.env.PORT || '3000');
 const SESSION_SECRET = (process.env.SESSION_SECRET ?? '').trim() || crypto.randomBytes(32).toString('hex');
-const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOAD_DIR = process.env.VERCEL
+  ? '/tmp/maison-apex-uploads'
+  : path.resolve(process.cwd(), 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
@@ -109,7 +111,7 @@ function checkRateLimit(identifier: string, ipAddress: string, maxFailures = 5, 
     .prepare(
       `SELECT COUNT(*) AS c, MAX(created_at) AS latest
        FROM login_attempts
-       WHERE (identifier = ? OR ip_address = ?) AND success = 0 AND created_at >= ?`
+       WHERE identifier = ? AND ip_address = ? AND success = 0 AND created_at >= ?`
     )
     .get(identifier, ipAddress, cutoff) as { c: number; latest: string | null };
 
@@ -122,6 +124,12 @@ function checkRateLimit(identifier: string, ipAddress: string, maxFailures = 5, 
 }
 
 function recordLoginAttempt(identifier: string, ipAddress: string, success: boolean): void {
+  if (success) {
+    db.prepare(`DELETE FROM login_attempts WHERE identifier = ? AND ip_address = ? AND success = 0`).run(
+      identifier,
+      ipAddress
+    );
+  }
   db.prepare(`INSERT INTO login_attempts (identifier, ip_address, success, created_at) VALUES (?, ?, ?, ?)`).run(
     identifier,
     ipAddress,
@@ -259,7 +267,8 @@ function requireAdmin(req: AuthenticatedAdminRequest, res: Response, next: NextF
   next();
 }
 
-async function startServer(): Promise<void> {
+export async function createExpressApp(options: { attachVite?: boolean } = {}): Promise<express.Express> {
+  const { attachVite = !process.env.VERCEL } = options;
   const app = express();
   app.set('trust proxy', true);
 
@@ -283,24 +292,19 @@ async function startServer(): Promise<void> {
     }
     const origin = req.headers.origin;
     if (origin) {
-      try {
-        const parsedOrigin = new URL(origin);
-        const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-        const appUrl = (process.env.APP_URL ?? '').trim();
-        let allowed = Boolean(hostHeader && parsedOrigin.host === hostHeader);
-        if (!allowed && appUrl) {
-          allowed = parsedOrigin.origin === new URL(appUrl).origin;
-        }
-        if (!allowed) {
-          res.status(403).json({ error: 'Cross-origin API requests are blocked.' });
-          return;
-        }
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-      } catch {
-        res.status(403).json({ error: 'Invalid request origin.' });
+      const allowed = isAllowedOriginHost({
+        origin,
+        hostHeader: String(req.headers['x-forwarded-host'] || req.headers.host || ''),
+        appUrl: process.env.APP_URL,
+        vercelUrl: process.env.VERCEL_URL,
+        vercelProdUrl: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      });
+      if (!allowed) {
+        res.status(403).json({ error: 'Cross-origin API requests are blocked.' });
         return;
       }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Cache-Control', 'no-store');
     next();
@@ -389,12 +393,17 @@ async function startServer(): Promise<void> {
       mfa_enabled: number;
     };
     const envConfigured = Boolean((process.env.ADMIN_INITIAL_PASSWORD ?? '').trim());
+    const sessionSecretConfigured = Boolean((process.env.SESSION_SECRET ?? '').trim());
+    const vercelRuntime = Boolean(process.env.VERCEL);
     res.json({
       adminName: 'AMINA MALIK',
       initialized: Boolean(admin?.password_hash),
       envConfigured,
       mustChangePassword: admin?.must_change_password === 1,
       mfaEnabled: admin?.mfa_enabled === 1,
+      sessionSecretConfigured,
+      vercelRuntime,
+      ephemeralStorageWarning: Boolean(vercelRuntime && !(process.env.SQLITE_DB_PATH ?? '').trim()),
     });
   });
 
@@ -1352,27 +1361,36 @@ async function startServer(): Promise<void> {
     res.send(xml);
   });
 
-  // Vite or production static serving
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  // Vite or production static serving (skipped when invoked as a Vercel /api serverless handler)
+  if (attachVite) {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Maison Apex server listening on http://localhost:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  createExpressApp({ attachVite: true })
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Maison Apex server listening on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start server:', err);
+      process.exit(1);
+    });
+}
